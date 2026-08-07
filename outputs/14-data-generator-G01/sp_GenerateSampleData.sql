@@ -196,14 +196,18 @@ BEGIN
             DECLARE @sp_code NVARCHAR(20) = @st_prefix + N'-' + RIGHT('00' + CAST(@si + 1 AS NVARCHAR(3)), 2);
             DECLARE @sp_bldg NVARCHAR(100) = (SELECT bldg FROM @Buildings WHERE id = ((@space_counter) % @bldg_count) + 1);
             DECLARE @sp_floor INT = (@space_counter % 5) + 1;
-            DECLARE @sp_room NVARCHAR(20) = CAST(@sp_floor AS NVARCHAR(2)) + RIGHT('00' + CAST(@si + 1 AS NVARCHAR(3)), 2);
+            DECLARE @sp_room NVARCHAR(20) = CAST(@sp_floor AS NVARCHAR(2)) + RIGHT('00' + CAST(@space_counter + 1 AS NVARCHAR(3)), 2);
             DECLARE @sp_cap INT = @st_min + ((@space_counter * 17 + @seed) % (@st_max - @st_min + 1));
             -- ~20% of meeting rooms and student workspaces are auto-approve eligible
             DECLARE @sp_auto BIT = 0;
             IF @st_name IN (N'Meeting Room', N'Student Workspace') AND (@space_counter % 5 = 0)
                 SET @sp_auto = 1;
 
-            IF NOT EXISTS (SELECT 1 FROM Spaces WHERE space_code = @sp_code)
+            IF NOT EXISTS (
+                SELECT 1 FROM Spaces
+                WHERE space_code = @sp_code
+                   OR (building = @sp_bldg AND floor = @sp_floor AND room_number = @sp_room)
+            )
             BEGIN
                 INSERT INTO Spaces (space_code, space_name, space_type, building, floor,
                                     room_number, capacity, current_status, usage_policy,
@@ -610,7 +614,7 @@ BEGIN
     INSERT INTO BookingAdvisoryAcknowledgement (
         booking_id, maintenance_id, acknowledged_at, acknowledged_by
     )
-    SELECT TOP 2000
+    SELECT DISTINCT TOP 2000
         b.booking_id,
         m.maintenance_id,
         b.requested_start_time,  -- acknowledged at booking time
