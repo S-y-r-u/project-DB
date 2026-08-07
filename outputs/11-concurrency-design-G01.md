@@ -103,6 +103,9 @@ T6      *** RESULT: Approved booking overlaps Out-of-Service maintenance! ***
 
 The approval transaction reads the maintenance impact level before the escalation transaction commits. The approval proceeds based on stale data.
 
+#### Note
+This is simply a potential conflict that our team have identified. However, since we have implemented a specific trigger for this in File 11 and serializable isolation level in File 12, it has been fully prevented in our current design.
+
 ---
 
 ## 3. Solution Design
