@@ -216,11 +216,40 @@ END;
 GO
 
 -- --------------------------------------------------------------------------
--- 4.2 trg_Booking_PreventOverlap remains unchanged.
---     The overlap prevention trigger still works correctly because it checks
---     Approved/Checked-In bookings regardless of maintenance impact levels.
---     Concurrency control is handled separately in stored procedures.
+-- 4.2 Drop and recreate trg_Booking_PreventOverlap
+--
+-- Phase 2 change: Added HOLDLOCK hint to the overlap check so the trigger
+-- provides SERIALIZABLE-level protection even when callers bypass the
+-- stored procedures and issue direct DML.
 -- --------------------------------------------------------------------------
+DROP TRIGGER IF EXISTS trg_Booking_PreventOverlap;
+GO
+
+CREATE TRIGGER trg_Booking_PreventOverlap
+    ON Bookings
+    AFTER INSERT, UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    IF EXISTS (
+        SELECT 1
+        FROM Bookings b1 WITH (HOLDLOCK)
+        INNER JOIN inserted i
+            ON  b1.space_code = i.space_code
+            AND b1.booking_id <> i.booking_id
+            AND b1.requested_start_time < i.requested_end_time
+            AND i.requested_start_time < b1.requested_end_time
+        WHERE i.status IN ('Approved', 'Checked In')
+          AND b1.status IN ('Approved', 'Checked In')
+    )
+    BEGIN
+        RAISERROR ('Booking conflict: the requested time period overlaps with an existing approved booking for this space.', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END;
+END;
+GO
 
 -- ============================================================================
 -- 5. STORED PROCEDURES FOR CONCURRENCY CONTROL
@@ -273,6 +302,7 @@ BEGIN
 
     BEGIN TRY
         BEGIN TRANSACTION;
+        SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
 
         -- Acquire exclusive application lock on the space.
         -- This serializes all booking operations for the same space.
@@ -351,6 +381,25 @@ BEGIN
         )
         BEGIN
             SET @result_message = 'Space has out-of-service maintenance during the requested period.';
+            EXEC sp_releaseapplock @Resource = @lock_resource;
+            ROLLBACK TRANSACTION;
+            RETURN;
+        END;
+
+        -- Check for active Advisory maintenance overlapping the booking period.
+        -- Advisory maintenance does not change space status, but bookings
+        -- are restricted to time windows outside the advisory period.
+        IF EXISTS (
+            SELECT 1
+            FROM MaintenanceRecords
+            WHERE space_code = @space_code
+              AND status IN ('Reported', 'In Progress')
+              AND impact_level = 'Advisory'
+              AND (start_time IS NULL OR start_time < @end_time)
+              AND (completion_time IS NULL OR @start_time < completion_time)
+        )
+        BEGIN
+            SET @result_message = 'Space has advisory maintenance during the requested period. Please book outside the maintenance window.';
             EXEC sp_releaseapplock @Resource = @lock_resource;
             ROLLBACK TRANSACTION;
             RETURN;
@@ -457,29 +506,26 @@ BEGIN
     SET @result_message = '';
 
     BEGIN TRY
-        -- Get booking details before starting the transaction.
-        SELECT @space_code = space_code,
-               @start_time = requested_start_time,
-               @end_time = requested_end_time,
-               @current_status = status
+        -- Quick pre-check outside the transaction (for early exit only;
+        -- authoritative read happens inside the lock below).
+        IF NOT EXISTS (
+            SELECT 1 FROM Bookings
+            WHERE booking_id = @booking_id AND status = 'Pending'
+        )
+        BEGIN
+            SET @result_message = 'Booking not found or not in Pending status.';
+            RETURN;
+        END;
+
+        -- Read space_code to compute lock resource.
+        SELECT @space_code = space_code
         FROM Bookings
         WHERE booking_id = @booking_id;
-
-        IF @space_code IS NULL
-        BEGIN
-            SET @result_message = 'Booking not found.';
-            RETURN;
-        END;
-
-        IF @current_status <> 'Pending'
-        BEGIN
-            SET @result_message = 'Booking is not in Pending status (current: ' + @current_status + ').';
-            RETURN;
-        END;
 
         SET @lock_resource = 'BookingLock_' + @space_code;
 
         BEGIN TRANSACTION;
+        SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
 
         -- Acquire exclusive application lock on the space.
         EXEC @lock_result = sp_getapplock
@@ -494,14 +540,28 @@ BEGIN
             RETURN;
         END;
 
-        -- Re-check booking status inside the lock (it may have changed).
-        SELECT @current_status = status
+        -- Authoritative read inside the lock — re-read ALL booking fields
+        -- to guard against changes that occurred while waiting for the lock.
+        SELECT @space_code = space_code,
+               @start_time = requested_start_time,
+               @end_time = requested_end_time,
+               @current_status = status
         FROM Bookings
         WHERE booking_id = @booking_id;
 
         IF @current_status <> 'Pending'
         BEGIN
             SET @result_message = 'Booking status changed to ' + @current_status + ' while waiting for lock.';
+            EXEC sp_releaseapplock @Resource = @lock_resource;
+            ROLLBACK TRANSACTION;
+            RETURN;
+        END;
+
+        -- If space_code changed while we waited, our lock is on the wrong
+        -- resource. Abort and let the caller retry.
+        IF @lock_resource <> 'BookingLock_' + @space_code
+        BEGIN
+            SET @result_message = 'Booking was reassigned to a different space while waiting for lock. Please retry.';
             EXEC sp_releaseapplock @Resource = @lock_resource;
             ROLLBACK TRANSACTION;
             RETURN;
@@ -536,6 +596,23 @@ BEGIN
         )
         BEGIN
             SET @result_message = 'Cannot approve: space has out-of-service maintenance during the booking period.';
+            EXEC sp_releaseapplock @Resource = @lock_resource;
+            ROLLBACK TRANSACTION;
+            RETURN;
+        END;
+
+        -- Check for active Advisory maintenance overlapping the booking period.
+        IF EXISTS (
+            SELECT 1
+            FROM MaintenanceRecords
+            WHERE space_code = @space_code
+              AND status IN ('Reported', 'In Progress')
+              AND impact_level = 'Advisory'
+              AND (start_time IS NULL OR start_time < @end_time)
+              AND (completion_time IS NULL OR @start_time < completion_time)
+        )
+        BEGIN
+            SET @result_message = 'Cannot approve: space has advisory maintenance during the booking period.';
             EXEC sp_releaseapplock @Resource = @lock_resource;
             ROLLBACK TRANSACTION;
             RETURN;
@@ -669,6 +746,31 @@ BEGIN
         END;
 
         COMMIT TRANSACTION;
+
+        -- Return affected booking details for staff notification.
+        -- This result set provides requester contact info so staff can
+        -- follow up with affected users.
+        IF @new_level = 'Out-of-Service' AND @affected_booking_count > 0
+        BEGIN
+            SELECT
+                b.booking_id,
+                b.requester_id,
+                u.full_name       AS requester_name,
+                u.email           AS requester_email,
+                u.phone_number    AS requester_phone,
+                b.requested_start_time AS booking_start,
+                b.requested_end_time   AS booking_end,
+                b.purpose_of_use,
+                b.booking_type,
+                b.status          AS booking_status
+            FROM Bookings b
+            INNER JOIN Users u ON b.requester_id = u.user_id
+            WHERE b.space_code = @space_code
+              AND b.status IN ('Approved', 'Checked In')
+              AND b.requested_start_time < ISNULL(@maint_end, '9999-12-31')
+              AND ISNULL(@maint_start, '1900-01-01') < b.requested_end_time
+            ORDER BY b.requested_start_time;
+        END;
 
         IF @new_level = 'Out-of-Service' AND @affected_booking_count > 0
             SET @result_message = 'Impact level escalated to Out-of-Service. '

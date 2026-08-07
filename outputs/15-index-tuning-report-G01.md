@@ -333,12 +333,7 @@ CREATE INDEX IX_MaintenanceRecords_ActiveOOS
       AND impact_level = 'Out-of-Service';
 GO
 
--- Keep a general active maintenance index for non-OOS queries
-CREATE INDEX IX_MaintenanceRecords_ActiveAll
-    ON MaintenanceRecords (space_code, status, impact_level)
-    INCLUDE (start_time, completion_time)
-    WHERE status IN ('Reported', 'In Progress');
-GO
+
 
 -- ============================================================
 -- T3 + T4: Booking hours and weekday/hour reports
@@ -476,7 +471,7 @@ GO
 | Index | Reason |
 |---|---|
 | `IX_Bookings_SpaceCode_TimeRange` | Replaced by `IX_Bookings_ConflictCheck` (covering) |
-| `IX_MaintenanceRecords_Active` | Replaced by `IX_MaintenanceRecords_ActiveOOS` and `IX_MaintenanceRecords_ActiveAll` |
+| `IX_MaintenanceRecords_Active` | Replaced by `IX_MaintenanceRecords_ActiveOOS` |
 | `IX_MaintenanceRecords_ImpactLevel` | Replaced by the new maintenance indexes |
 
 ### 8.2 Indexes Created
@@ -486,7 +481,7 @@ GO
 | `IX_Bookings_ConflictCheck` | Bookings | space_code, requested_start_time, requested_end_time | booking_id | status IN ('Approved', 'Checked In') | T1, T2 |
 | `IX_Spaces_RoomFinder` | Spaces | current_status, capacity | space_code, space_name, space_type, building, floor, room_number, auto_approve_eligible | — | T2 |
 | `IX_MaintenanceRecords_ActiveOOS` | MaintenanceRecords | space_code, impact_level, status | start_time, completion_time | status active + OOS | T2 |
-| `IX_MaintenanceRecords_ActiveAll` | MaintenanceRecords | space_code, status, impact_level | start_time, completion_time | status active | General |
+
 | `IX_Bookings_HoursReport` | Bookings | status, requested_start_time | space_code, requested_end_time | status approved/completed | T3, T4 |
 
 ### 8.3 Indexes Retained (unchanged)
