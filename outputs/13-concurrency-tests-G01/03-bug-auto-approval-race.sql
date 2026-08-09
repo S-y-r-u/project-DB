@@ -38,7 +38,7 @@ PRINT 'Replace <user1_id> and <user2_id> with actual IDs.';
 GO
 
 -- ============================================================================
--- STEP 1 [WINDOW A]: Begin transaction, check availability, insert
+-- STEP 1 [WINDOW A]: Begin transaction, check availability
 -- ============================================================================
 -- Copy and paste into Window A:
 /*
@@ -58,19 +58,6 @@ WHERE space_code = N'TEST-CONC-02'
   AND '2026-09-16 10:00:00' < requested_end_time;
 
 -- Result: No rows (no approved overlap)
-
--- Insert with auto-approval (direct INSERT, no stored procedure)
--- Replace <user1_id> with actual value
-INSERT INTO Bookings (requester_id, space_code, requested_start_time, requested_end_time,
-                      purpose_of_use, expected_participants, booking_type, status,
-                      approver_id, decision_time, decision_note)
-VALUES (<user1_id>, N'TEST-CONC-02', '2026-09-16 10:00:00', '2026-09-16 12:00:00',
-        N'Auto-approve race - User 1', 5, N'Meeting', N'Approved',
-        <user1_id>, SYSDATETIME(), N'Auto-approved (no concurrency control)');
-
-SELECT 'Window A inserted auto-approved booking' AS step;
--- DO NOT COMMIT YET.
-
 */
 
 -- ============================================================================
@@ -94,7 +81,33 @@ WHERE space_code = N'TEST-CONC-02'
   AND '2026-09-16 10:00:00' < requested_end_time;
 
 -- Result: No rows! (Window A's uncommitted insert is invisible under READ COMMITTED)
+*/
 
+-- ============================================================================
+-- STEP 3 [WINDOW A]: Insert
+-- ============================================================================
+-- Copy and paste into Window A:
+/*
+
+-- Insert with auto-approval (direct INSERT, no stored procedure)
+-- Replace <user1_id> with actual value
+INSERT INTO Bookings (requester_id, space_code, requested_start_time, requested_end_time,
+                      purpose_of_use, expected_participants, booking_type, status,
+                      approver_id, decision_time, decision_note)
+VALUES (<user1_id>, N'TEST-CONC-02', '2026-09-16 10:00:00', '2026-09-16 12:00:00',
+        N'Auto-approve race - User 1', 5, N'Meeting', N'Approved',
+        <user1_id>, SYSDATETIME(), N'Auto-approved (no concurrency control)');
+
+SELECT 'Window A inserted auto-approved booking' AS step;
+-- DO NOT COMMIT YET.
+
+*/
+
+-- ============================================================================
+-- STEP 4 [WINDOW B]: Insert
+-- ============================================================================
+-- Copy and paste into Window B:
+/*
 -- Insert with auto-approval (direct INSERT, no stored procedure)
 -- Replace <user2_id> with actual value
 INSERT INTO Bookings (requester_id, space_code, requested_start_time, requested_end_time,
@@ -111,11 +124,10 @@ VALUES (<user2_id>, N'TEST-CONC-02', '2026-09-16 10:00:00', '2026-09-16 12:00:00
 
 SELECT 'Window B inserted auto-approved booking' AS step;
 -- DO NOT COMMIT YET (or if blocked, go to Step 3).
-
 */
 
 -- ============================================================================
--- STEP 3 [WINDOW A]: Commit
+-- STEP 5 [WINDOW A]: Commit
 -- ============================================================================
 -- Copy and paste into Window A:
 /*
@@ -126,7 +138,7 @@ SELECT 'Window A committed' AS step;
 */
 
 -- ============================================================================
--- STEP 4 [WINDOW B]: Commit
+-- STEP 6 [WINDOW B]: Commit
 -- ============================================================================
 -- Copy and paste into Window B:
 /*
