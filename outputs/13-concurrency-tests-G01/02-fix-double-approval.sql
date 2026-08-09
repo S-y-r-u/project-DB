@@ -78,7 +78,8 @@ SELECT
     @result_message AS result_message;
 
 -- Expected: result_status = 'Approved'
--- The stored procedure acquires the lock, checks for overlaps, and approves.
+-- The stored procedure runs in SERIALIZABLE isolation, whose key-range
+-- locks on the overlap check block Window B until Window A commits.
 
 */
 
@@ -110,8 +111,8 @@ SELECT
 
 -- Expected: result_status = 'Error'
 -- result_message contains: 'another approved booking overlaps'
--- The stored procedure acquires the lock (waits if A holds it),
--- then detects the overlap with the now-approved Booking X, and rejects.
+-- The SERIALIZABLE range locks on Window A's overlap check make Window B
+-- wait, then it detects the overlap with the now-approved Booking X and rejects.
 
 */
 

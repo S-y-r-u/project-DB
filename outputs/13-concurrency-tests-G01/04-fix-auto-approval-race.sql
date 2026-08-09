@@ -101,7 +101,8 @@ SELECT
 
 -- Expected: result_status = 'Error'
 -- result_message contains: 'Time conflict: another approved booking overlaps'
--- Window B waited for Window A's lock, then detected the overlap.
+-- Window B blocked on Window A's SERIALIZABLE range locks, then detected
+-- the overlap after Window A committed.
 
 */
 

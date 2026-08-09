@@ -46,7 +46,7 @@ BEGIN
     -- ====================================================================
     PRINT 'Disabling triggers for bulk insert...';
     DISABLE TRIGGER trg_Maintenance_SyncSpaceStatus ON MaintenanceRecords;
-    DISABLE TRIGGER trg_Booking_PreventOverlap ON Bookings;
+    --DISABLE TRIGGER trg_Booking_PreventOverlap ON Bookings;
 
     -- ====================================================================
     -- 1. GENERATE USERS (~200)
@@ -641,7 +641,7 @@ BEGIN
     -- ====================================================================
     PRINT 'Re-enabling triggers...';
     ENABLE TRIGGER trg_Maintenance_SyncSpaceStatus ON MaintenanceRecords;
-    ENABLE TRIGGER trg_Booking_PreventOverlap ON Bookings;
+    --ENABLE TRIGGER trg_Booking_PreventOverlap ON Bookings;
 
     -- ====================================================================
     -- 8. UPDATE SPACE STATUSES based on active maintenance

@@ -22,7 +22,7 @@ Use this skill when the user provides Phase 2 requirements to update the existin
 - Escalation tracking: `MaintenanceImpactLog` table (log_id PK, maintenance_id FK, old_level, new_level, changed_at, changed_by FK).
 - Advisory acknowledgement: `BookingAdvisoryAcknowledgement` junction table (acknowledgement_id PK, booking_id FK, maintenance_id FK, acknowledged_at, acknowledged_by FK).
 - Auto-approval: `auto_approve_eligible` BIT column on Spaces table.
-- Concurrency: SERIALIZABLE isolation + sp_getapplock in booking stored procedures.
+- Concurrency: SERIALIZABLE isolation in booking stored procedures.
 - Data generation: T-SQL stored procedure (no external dependencies).
 - Index tuning targets: booking conflict check, room finder, total approved hours per space, booking count by weekday/hour.
 - Phase 1 sample data: preserved separately; generated dataset is the primary test data.

@@ -62,7 +62,7 @@
 | Item | Status | Location |
 |---|---|---|
 | ≥1 concurrency conflict identified | ✅ | output 11 §2 — 3 conflicts |
-| Solution described | ✅ | output 11 §3 — SERIALIZABLE + sp_getapplock |
+| Solution described | ✅ | output 11 §3 — SERIALIZABLE isolation with key-range locking |
 | Explanation of why it prevents conflict | ✅ | output 11 §3.4 — step-by-step timeline |
 | Stored procedures with locking | ✅ | output 12 — sp_CreateBooking, sp_ApproveBooking, sp_RejectBooking, sp_UpdateMaintenanceImpactLevel, sp_FindAffectedBookings |
 | Transaction handling + error management | ✅ | TRY/CATCH + ROLLBACK in all SPs |

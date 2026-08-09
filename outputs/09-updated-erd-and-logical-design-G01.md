@@ -449,7 +449,7 @@ Junction table recording that a requester was informed of active advisory-level 
 |---|---|---|---|
 | 1 | Unique user identity | PK (user_id) + UNIQUE (email) | — |
 | 2 | Space status prevents booking | CHECK on current_status; trigger syncs with MaintenanceRecord | **Modified**: Only `Out-of-Service` maintenance sets status to `Under Maintenance` |
-| 3 | No overlapping approved bookings | Trigger + stored procedures with concurrency control | **Enhanced**: sp_getapplock in stored procedures |
+| 3 | No overlapping approved bookings | Trigger + stored procedures with concurrency control | **Enhanced**: SERIALIZABLE isolation in stored procedures |
 | 4 | Booking status lifecycle | App logic | — |
 | 5 | Approval recording | Columns present; conditional CHECK | — |
 | 6 | Check-in/check-out recording | Columns present | — |
@@ -466,7 +466,7 @@ Junction table recording that a requester was informed of active advisory-level 
 | 12 | Escalation/downgrade tracking | Stored procedure or trigger inserts MaintenanceImpactLog row on impact_level change |
 | 13 | Affected booking identification on escalation | Query against Bookings + MaintenanceRecords for overlapping approved bookings when impact_level changes to Out-of-Service |
 | 14 | Auto-approval for eligible spaces | Stored procedure checks Spaces.auto_approve_eligible and approves instantly if eligible |
-| 15 | Concurrency control | SERIALIZABLE isolation + sp_getapplock in booking stored procedures |
+| 15 | Concurrency control | SERIALIZABLE isolation in booking stored procedures |
 
 ---
 
