@@ -134,10 +134,8 @@ SELECT 'Window A approved Booking X' AS step;
 -- [WINDOW B] Step 4: Approve Booking Y directly
 -- Replace <booking_y_id> and <staff_b_id> with actual values.
 
--- NOTE: This may block briefly if the trigger tries to read rows locked by
--- Window A. If it blocks, proceed to Step 5 (commit Window A) and it will
--- unblock. In READ COMMITTED, the trigger may or may not catch the conflict
--- depending on timing — this is the bug.
+-- In default READ COMMITTED, Window B checks overlaps without seeing
+-- Window A's uncommitted changes, allowing both approvals to go through.
 
 UPDATE Bookings
 SET status = 'Approved',

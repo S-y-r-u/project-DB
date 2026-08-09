@@ -104,13 +104,11 @@ VALUES (<user2_id>, N'TEST-CONC-02', '2026-09-16 10:00:00', '2026-09-16 12:00:00
         N'Auto-approve race - User 2', 5, N'Meeting', N'Approved',
         <user2_id>, SYSDATETIME(), N'Auto-approved (no concurrency control)');
 
--- NOTE: This INSERT may block because the trigger trg_Booking_PreventOverlap
--- tries to read rows locked by Window A. If it blocks, proceed to Step 3
--- (commit Window A) and it will unblock. The trigger may or may not catch
--- the conflict depending on exact timing — demonstrating the unreliability.
+-- In READ COMMITTED, Window B reads committed data and does not see
+-- Window A's uncommitted insert, allowing the conflicting insert to proceed.
 
 SELECT 'Window B inserted auto-approved booking' AS step;
--- DO NOT COMMIT YET (or if blocked, go to Step 3).
+-- DO NOT COMMIT YET.
 
 */
 

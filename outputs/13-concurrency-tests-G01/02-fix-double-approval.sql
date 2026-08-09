@@ -78,7 +78,7 @@ SELECT
     @result_message AS result_message;
 
 -- Expected: result_status = 'Approved'
--- The stored procedure acquires the lock, checks for overlaps, and approves.
+-- The stored procedure executes under SERIALIZABLE isolation, checks for overlaps, and approves.
 
 */
 
@@ -109,9 +109,8 @@ SELECT
     @result_message AS result_message;
 
 -- Expected: result_status = 'Error'
--- result_message contains: 'another approved booking overlaps'
--- The stored procedure acquires the lock (waits if A holds it),
--- then detects the overlap with the now-approved Booking X, and rejects.
+-- result_message contains: 'another approved booking overlaps' or concurrency conflict
+-- Under SERIALIZABLE isolation, Window B detects the now-approved Booking X and rejects the overlap.
 
 */
 

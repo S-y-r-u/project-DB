@@ -136,9 +136,9 @@ The system must ensure that **two approved bookings cannot use the same space du
 
 | Component | Approach |
 |---|---|
-| **Isolation Level** | `SERIALIZABLE` within booking stored procedures |
-| **Application Locks** | `sp_getapplock` with resource key per space code to serialize booking operations on the same space |
-| **Implementation** | Stored procedures for booking creation and approval that acquire an exclusive application lock on the target space before checking availability and inserting/updating |
+| **Isolation Level** | `SERIALIZABLE` within booking stored procedures (`sp_CreateBooking`, `sp_ApproveBooking`) |
+| **Transaction Boundaries** | Atomic transaction encapsulation with structured exception handling (`TRY/CATCH`) |
+| **Implementation** | Stored procedures for booking creation and approval that execute under `SERIALIZABLE` isolation to evaluate availability, prevent phantom reads, and serialize overlapping booking commits |
 
 ### 3.5 Affected Entities
 
@@ -219,8 +219,8 @@ This will be validated after the schema migration in Step 4.
 
 | Procedure | Purpose |
 |---|---|
-| `sp_CreateBooking` | Create booking with SERIALIZABLE + sp_getapplock for concurrency control |
-| `sp_ApproveBooking` | Approve booking with SERIALIZABLE + sp_getapplock for concurrency control |
+| `sp_CreateBooking` | Create booking with SERIALIZABLE isolation for concurrency control |
+| `sp_ApproveBooking` | Approve booking with SERIALIZABLE isolation for concurrency control |
 
 ### 6.5 New Indexes (to be designed in Step 7)
 

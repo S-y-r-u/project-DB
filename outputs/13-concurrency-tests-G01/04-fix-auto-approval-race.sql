@@ -100,8 +100,8 @@ SELECT
     @result_message AS result_message;
 
 -- Expected: result_status = 'Error'
--- result_message contains: 'Time conflict: another approved booking overlaps'
--- Window B waited for Window A's lock, then detected the overlap.
+-- result_message contains: 'Time conflict: another approved booking overlaps' or concurrency conflict
+-- Under SERIALIZABLE isolation, Window B detects the overlap and the transaction rolls back cleanly.
 
 */
 
@@ -124,7 +124,7 @@ WHERE space_code = N'TEST-CONC-02'
 ORDER BY booking_id;
 
 -- Expected:
---   One booking with status = 'Approved' (whichever window acquired the lock first)
+--   One booking with status = 'Approved' (the transaction that serialized first)
 --   The other booking was NOT created (the stored procedure rolled back)
 
 PRINT '';

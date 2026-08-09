@@ -13,16 +13,16 @@ GO
 -- ============================================================================
 -- 1. sp_CreateBooking
 --
--- Creates a new booking with concurrency control.
+-- Creates a new booking with concurrency control using SERIALIZABLE isolation.
 --
 -- Concurrency mechanism:
---   1. BEGIN TRANSACTION
---   2. SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
---   3. sp_getapplock('BookingLock_<space_code>', 'Exclusive', 5000)
---   4. Validate: requester active, space bookable, no overlap, no OOS maint
---   5. INSERT booking (auto-approve if eligible)
---   6. INSERT advisory acknowledgements
---   7. sp_releaseapplock + COMMIT
+--   1. Input validation
+--   2. BEGIN TRANSACTION with SERIALIZABLE isolation
+--   3. Validate: requester active, space bookable, no overlap, no OOS maint
+--   4. INSERT booking (auto-approve if eligible)
+--   5. INSERT advisory acknowledgements
+--   6. COMMIT TRANSACTION
+--   7. CATCH block handles serialization conflicts / deadlocks (error 1205)
 --
 -- Parameters:
 --   @requester_id           INT          — user creating the booking
@@ -54,8 +54,6 @@ BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT OFF;
 
-    DECLARE @lock_result INT;
-    DECLARE @lock_resource NVARCHAR(50) = 'BookingLock_' + @space_code;
     DECLARE @auto_approve BIT;
     DECLARE @space_status NVARCHAR(20);
 
@@ -81,26 +79,7 @@ BEGIN
         SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
 
         -- ================================================================
-        -- STEP 1: Acquire exclusive application lock on the space.
-        -- This serializes all booking operations for the same space.
-        -- Other spaces are NOT blocked.
-        -- ================================================================
-        EXEC @lock_result = sp_getapplock
-            @Resource = @lock_resource,
-            @LockMode = 'Exclusive',
-            @LockTimeout = 5000;  -- 5-second timeout
-
-        IF @lock_result < 0
-        BEGIN
-            SET @result_message = 'Could not acquire lock on space ''' + @space_code
-                + '''. Another booking operation is in progress. Please try again. (Lock result: '
-                + CAST(@lock_result AS NVARCHAR(10)) + ')';
-            ROLLBACK TRANSACTION;
-            RETURN;
-        END;
-
-        -- ================================================================
-        -- STEP 2: Validate requester account status.
+        -- STEP 1: Validate requester account status.
         -- BR10: Suspended/inactive users cannot book.
         -- ================================================================
         IF NOT EXISTS (
@@ -110,13 +89,12 @@ BEGIN
         BEGIN
             SET @result_message = 'Requester (user_id=' + CAST(@requester_id AS NVARCHAR(10))
                 + ') account is not active. Only active users can create bookings.';
-            EXEC sp_releaseapplock @Resource = @lock_resource;
             ROLLBACK TRANSACTION;
             RETURN;
         END;
 
         -- ================================================================
-        -- STEP 3: Check space exists and get its status + auto-approve flag.
+        -- STEP 2: Check space exists and get its status + auto-approve flag.
         -- BR2: Space must be in a bookable status.
         -- ================================================================
         SELECT @space_status = current_status,
@@ -127,7 +105,6 @@ BEGIN
         IF @space_status IS NULL
         BEGIN
             SET @result_message = 'Space ''' + @space_code + ''' not found.';
-            EXEC sp_releaseapplock @Resource = @lock_resource;
             ROLLBACK TRANSACTION;
             RETURN;
         END;
@@ -136,16 +113,13 @@ BEGIN
         BEGIN
             SET @result_message = 'Space ''' + @space_code + ''' is not available for booking (status: '
                 + @space_status + ').';
-            EXEC sp_releaseapplock @Resource = @lock_resource;
             ROLLBACK TRANSACTION;
             RETURN;
         END;
 
         -- ================================================================
-        -- STEP 4: Check for overlapping approved/checked-in bookings.
+        -- STEP 3: Check for overlapping approved/checked-in bookings.
         -- BR3: No two approved bookings can overlap for the same space.
-        --
-        -- Overlap condition: A.start < B.end AND B.start < A.end
         -- ================================================================
         IF EXISTS (
             SELECT 1
@@ -159,13 +133,12 @@ BEGIN
             SET @result_message = 'Time conflict: another approved booking overlaps the requested period ('
                 + CONVERT(NVARCHAR(30), @start_time, 120) + ' to '
                 + CONVERT(NVARCHAR(30), @end_time, 120) + ') for space ''' + @space_code + '''.';
-            EXEC sp_releaseapplock @Resource = @lock_resource;
             ROLLBACK TRANSACTION;
             RETURN;
         END;
 
         -- ================================================================
-        -- STEP 5: Check for active Out-of-Service maintenance overlap.
+        -- STEP 4: Check for active Out-of-Service maintenance overlap.
         -- BR2 (Phase 2): Only Out-of-Service maintenance blocks booking.
         -- ================================================================
         IF EXISTS (
@@ -180,13 +153,12 @@ BEGIN
         BEGIN
             SET @result_message = 'Space ''' + @space_code
                 + ''' has out-of-service maintenance during the requested period.';
-            EXEC sp_releaseapplock @Resource = @lock_resource;
             ROLLBACK TRANSACTION;
             RETURN;
         END;
 
         -- ================================================================
-        -- STEP 5b: Check for active Advisory maintenance overlap.
+        -- STEP 4b: Check for active Advisory maintenance overlap.
         -- BR2 (Phase 2): Advisory maintenance restricts booking to time
         -- windows outside the maintenance period.
         -- ================================================================
@@ -202,13 +174,12 @@ BEGIN
         BEGIN
             SET @result_message = 'Space ''' + @space_code
                 + ''' has advisory maintenance during the requested period. Please book outside the maintenance window.';
-            EXEC sp_releaseapplock @Resource = @lock_resource;
             ROLLBACK TRANSACTION;
             RETURN;
         END;
 
         -- ================================================================
-        -- STEP 6: Determine booking status.
+        -- STEP 5: Determine booking status.
         -- BR14: Auto-approve if space is eligible.
         -- ================================================================
         DECLARE @new_status NVARCHAR(15);
@@ -229,7 +200,7 @@ BEGIN
         END;
 
         -- ================================================================
-        -- STEP 7: Insert the booking.
+        -- STEP 6: Insert the booking.
         -- ================================================================
         INSERT INTO Bookings (
             requester_id, space_code, requested_start_time, requested_end_time,
@@ -245,7 +216,7 @@ BEGIN
         SET @booking_id = SCOPE_IDENTITY();
 
         -- ================================================================
-        -- STEP 8: Create advisory acknowledgements.
+        -- STEP 7: Create advisory acknowledgements.
         -- BR11: Record acknowledgement for each active Advisory maintenance.
         -- ================================================================
         INSERT INTO BookingAdvisoryAcknowledgement (
@@ -258,9 +229,8 @@ BEGIN
           AND m.impact_level = 'Advisory';
 
         -- ================================================================
-        -- STEP 9: Release lock and commit.
+        -- STEP 8: Commit transaction.
         -- ================================================================
-        EXEC sp_releaseapplock @Resource = @lock_resource;
         COMMIT TRANSACTION;
 
         SET @result_status = @new_status;
@@ -277,7 +247,11 @@ BEGIN
             ROLLBACK TRANSACTION;
 
         SET @result_status = 'Error';
-        SET @result_message = 'Error creating booking: ' + ERROR_MESSAGE();
+        IF ERROR_NUMBER() = 1205
+            SET @result_message = 'Concurrency conflict: another transaction was modifying bookings for space '''
+                + @space_code + ''' simultaneously. Transaction was aborted to preserve serializability. Please retry.';
+        ELSE
+            SET @result_message = 'Error creating booking: ' + ERROR_MESSAGE();
     END CATCH;
 END;
 GO
@@ -285,17 +259,16 @@ GO
 -- ============================================================================
 -- 2. sp_ApproveBooking
 --
--- Approves a pending booking with concurrency control.
+-- Approves a pending booking with concurrency control using SERIALIZABLE isolation.
 --
 -- Concurrency mechanism:
---   1. Read booking details (before transaction)
---   2. BEGIN TRANSACTION
---   3. SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
---   4. sp_getapplock('BookingLock_<space_code>', 'Exclusive', 5000)
---   5. Re-check booking status (double-check pattern)
---   6. Validate: no overlap, no OOS maintenance, approver role
---   7. UPDATE booking to 'Approved'
---   8. sp_releaseapplock + COMMIT
+--   1. Read booking details (pre-check)
+--   2. BEGIN TRANSACTION with SERIALIZABLE isolation
+--   3. Authoritative re-read inside the transaction
+--   4. Validate: no overlap, no OOS maintenance, approver role
+--   5. UPDATE booking to 'Approved'
+--   6. COMMIT TRANSACTION
+--   7. CATCH block handles serialization conflicts / deadlocks (error 1205)
 --
 -- Parameters:
 --   @booking_id     INT           — booking to approve
@@ -317,20 +290,17 @@ BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT OFF;
 
-    DECLARE @lock_result INT;
     DECLARE @space_code NVARCHAR(20);
     DECLARE @start_time DATETIME2;
     DECLARE @end_time DATETIME2;
     DECLARE @current_status NVARCHAR(15);
-    DECLARE @lock_resource NVARCHAR(50);
 
     SET @result_status = 'Error';
     SET @result_message = '';
 
     BEGIN TRY
         -- ================================================================
-        -- STEP 1: Quick pre-check outside transaction (fail fast) and read
-        -- space_code to compute lock resource.
+        -- STEP 1: Quick pre-check outside transaction (fail fast).
         -- ================================================================
         IF NOT EXISTS (
             SELECT 1 FROM Bookings
@@ -341,35 +311,15 @@ BEGIN
             RETURN;
         END;
 
-        SELECT @space_code = space_code
-        FROM Bookings
-        WHERE booking_id = @booking_id;
-
-        SET @lock_resource = 'BookingLock_' + @space_code;
-
         -- ================================================================
-        -- STEP 2: Begin transaction and acquire lock.
+        -- STEP 2: Begin serializable transaction.
         -- ================================================================
         BEGIN TRANSACTION;
         SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
 
-        EXEC @lock_result = sp_getapplock
-            @Resource = @lock_resource,
-            @LockMode = 'Exclusive',
-            @LockTimeout = 5000;
-
-        IF @lock_result < 0
-        BEGIN
-            SET @result_message = 'Could not acquire lock on space ''' + @space_code
-                + '''. Another booking operation is in progress. Please try again.';
-            ROLLBACK TRANSACTION;
-            RETURN;
-        END;
-
         -- ================================================================
-        -- STEP 3: Authoritative read inside the lock.
-        -- Re-read ALL booking fields to guard against changes while
-        -- waiting for the lock.
+        -- STEP 3: Authoritative read inside transaction.
+        -- Re-read ALL booking fields to guard against concurrent changes.
         -- ================================================================
         SELECT @space_code = space_code,
                @start_time = requested_start_time,
@@ -381,17 +331,7 @@ BEGIN
         IF @current_status <> 'Pending'
         BEGIN
             SET @result_message = 'Booking #' + CAST(@booking_id AS NVARCHAR(10))
-                + ' status changed to ''' + @current_status + ''' while waiting for lock.';
-            EXEC sp_releaseapplock @Resource = @lock_resource;
-            ROLLBACK TRANSACTION;
-            RETURN;
-        END;
-
-        IF @lock_resource <> 'BookingLock_' + @space_code
-        BEGIN
-            SET @result_message = 'Booking #' + CAST(@booking_id AS NVARCHAR(10))
-                + ' was reassigned to a different space while waiting for lock. Please retry.';
-            EXEC sp_releaseapplock @Resource = @lock_resource;
+                + ' status changed to ''' + @current_status + ''' by another transaction.';
             ROLLBACK TRANSACTION;
             RETURN;
         END;
@@ -413,7 +353,6 @@ BEGIN
             SET @result_message = 'Cannot approve booking #' + CAST(@booking_id AS NVARCHAR(10))
                 + ': another approved booking overlaps the requested period for space '''
                 + @space_code + '''.';
-            EXEC sp_releaseapplock @Resource = @lock_resource;
             ROLLBACK TRANSACTION;
             RETURN;
         END;
@@ -435,7 +374,6 @@ BEGIN
             SET @result_message = 'Cannot approve booking #' + CAST(@booking_id AS NVARCHAR(10))
                 + ': space ''' + @space_code
                 + ''' has out-of-service maintenance during the booking period.';
-            EXEC sp_releaseapplock @Resource = @lock_resource;
             ROLLBACK TRANSACTION;
             RETURN;
         END;
@@ -456,7 +394,6 @@ BEGIN
             SET @result_message = 'Cannot approve booking #' + CAST(@booking_id AS NVARCHAR(10))
                 + ': space ''' + @space_code
                 + ''' has advisory maintenance during the booking period.';
-            EXEC sp_releaseapplock @Resource = @lock_resource;
             ROLLBACK TRANSACTION;
             RETURN;
         END;
@@ -474,7 +411,6 @@ BEGIN
         BEGIN
             SET @result_message = 'Approver (user_id=' + CAST(@approver_id AS NVARCHAR(10))
                 + ') must be an active Facility Staff or Facility Manager.';
-            EXEC sp_releaseapplock @Resource = @lock_resource;
             ROLLBACK TRANSACTION;
             RETURN;
         END;
@@ -490,9 +426,8 @@ BEGIN
         WHERE booking_id = @booking_id;
 
         -- ================================================================
-        -- STEP 8: Release lock and commit.
+        -- STEP 8: Commit transaction.
         -- ================================================================
-        EXEC sp_releaseapplock @Resource = @lock_resource;
         COMMIT TRANSACTION;
 
         SET @result_status = 'Approved';
@@ -505,7 +440,11 @@ BEGIN
             ROLLBACK TRANSACTION;
 
         SET @result_status = 'Error';
-        SET @result_message = 'Error approving booking: ' + ERROR_MESSAGE();
+        IF ERROR_NUMBER() = 1205
+            SET @result_message = 'Concurrency conflict: another transaction was modifying bookings for space '''
+                + @space_code + ''' simultaneously. Transaction was aborted to preserve serializability. Please retry.';
+        ELSE
+            SET @result_message = 'Error approving booking: ' + ERROR_MESSAGE();
     END CATCH;
 END;
 GO
